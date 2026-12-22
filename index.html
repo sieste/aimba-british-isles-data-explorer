@@ -58,6 +58,13 @@ body.drop main { outline: 3px dashed var(--accent); outline-offset: -6px; }
 #export:disabled { opacity: 0.5; cursor: default; }
 #where { margin-bottom: 4px; }
 #plot { flex: 1; min-height: 300px; }
+#choosefiles { margin-left: 4px; }
+#pick-table { border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+#pick-table th, #pick-table td { padding: 2px 6px; text-align: center; white-space: nowrap; }
+#pick-table th:first-child, #pick-table td:first-child { text-align: left; }
+#pick-table thead th { border-bottom: 1px solid var(--line); font-weight: 500; }
+#pick-table label { cursor: pointer; }
+.pick:disabled { opacity: 0.5; cursor: default; }
 @media (max-width: 800px) {
   main { grid-template-columns: 1fr; height: auto; }
   aside { border-right: 0; }
@@ -70,12 +77,20 @@ body.drop main { outline: 3px dashed var(--accent); outline-offset: -6px; }
 <main>
 <aside>
   <section>
-    <h2>Data folder</h2>
+    <h2>Data</h2>
     <button class="pick" id="choose">Choose folder…</button>
+    <button class="pick" id="choosefiles">Choose files…</button>
     <input type="file" id="folder" webkitdirectory multiple hidden>
+    <input type="file" id="filelist" accept=".nc" multiple hidden>
     <p class="muted" id="datamsg">Choose the folder with the &lt;model&gt;_wave&lt;NN&gt;_british_isles.nc
-      files (a wave folder, or the folder above it for all waves), or drag it onto this page. The
-      files are only read here, in this page; nothing is uploaded.</p>
+      files (it may hold several waves, also in subfolders), or some of the files, or drag them onto
+      this page. The files are only read here, in this page; nothing is uploaded.</p>
+    <div id="picker" hidden>
+      <table id="pick-table"></table>
+      <p class="muted">Tick the files to show; a ticked wave or model heading ticks its whole column or row.
+        Several waves of a model are shown together, in time order.</p>
+      <button class="pick" id="show" disabled>Show selected</button>
+    </div>
   </section>
   <section>
     <h2>Location</h2>
@@ -447,12 +462,16 @@ $("choose").onclick = async () => {
   catch (e) { return; }                       // cancelled
   $("datamsg").textContent = `looking for files in ${dir.name}…`;
   const t0 = performance.now();
-  const files = await filesFromHandle(dir);
-  openFiles(files, dir.name, t0);
+  offerFiles(await filesFromHandle(dir), dir.name, t0);
 };
 $("folder").onchange = () => {
   const list = [...$("folder").files];
-  if (list.length) openFiles(list.filter(f => SHARE.test(f.name)), list[0].webkitRelativePath.split("/")[0], performance.now());
+  if (list.length) offerFiles(list.filter(f => SHARE.test(f.name)), list[0].webkitRelativePath.split("/")[0], performance.now());
+};
+$("choosefiles").onclick = () => $("filelist").click();
+$("filelist").onchange = () => {
+  const list = [...$("filelist").files];
+  if (list.length) offerFiles(list.filter(f => SHARE.test(f.name)), "chosen files", performance.now());
 };
 document.addEventListener("dragover", e => { e.preventDefault(); document.body.classList.add("drop"); });
 document.addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("drop"); });
@@ -468,24 +487,91 @@ document.addEventListener("drop", async e => {
     if (en.isDirectory) await filesFromEntry(en, 0, files);
     else if (SHARE.test(en.name)) files.push(await new Promise((res, rej) => en.file(res, rej)));
   }
-  openFiles(files, entries.length === 1 ? entries[0].name : `${entries.length} items`, t0);
+  offerFiles(files, entries.length === 1 ? entries[0].name : `${entries.length} items`, t0);
 });
 
-const secs = t => ((performance.now() - t) / 1000).toFixed(1) + " s";
+// The files found are offered as a table, models x waves, with a tick box per file. All are
+// ticked and shown at first; "Show selected" shows the ticked ones.
+const MODEL_NAMES = {"aifs-ens": "AIFS-ENS", "fcn3": "FourCastNet 3", "atlas-crps": "Atlas CRPS",
+                     "aurora-ens": "Aurora 1.5 ens.", "ifs-ens": "IFS ENS", "era5": "ERA5"};   // as in worker.js
+let found = [], source = "", shown = "";
+const ticked = () => found.filter(f => $("pick-" + f.file.name)?.checked);
+const key = fs => fs.map(f => f.file.name).sort().join("|");
 
-async function openFiles(list, folder, t0) {
-  const t1 = performance.now();
-  if (!list.length) {
+function offerFiles(list, folder, t0) {
+  const byName = new Map();                   // a file found twice (folder and subfolder) counts once
+  for (const f of list) {
+    const m = f.name.match(/^(.+)_wave(\d+)_british_isles\.nc$/);
+    if (m && m[1] in MODEL_NAMES) byName.set(f.name, {file: f, model: m[1], wave: +m[2]});
+  }
+  if (!byName.size) {
     $("datamsg").innerHTML = `<span class="err">no &lt;model&gt;_wave&lt;NN&gt;_british_isles.nc files in ${folder}</span>`
                              + (cat ? ` (still using ${cat.data})` : "");
     return;
+  }
+  found = [...byName.values()];
+  source = folder;
+  const models = Object.keys(MODEL_NAMES).filter(m => found.some(f => f.model === m));
+  const waves = [...new Set(found.map(f => f.wave))].sort((a, b) => a - b);
+  const gb = f => (f.file.size / 1e9).toFixed(2) + " GB";
+  let html = "<thead><tr><th></th>" + waves.map(w =>
+    `<th><label><input type="checkbox" data-wave="${w}" checked> wave ${w}</label></th>`).join("") + "</tr></thead><tbody>";
+  for (const m of models) {
+    html += `<tr><td><label><input type="checkbox" data-model="${m}" checked> ${MODEL_NAMES[m]}</label></td>`;
+    for (const w of waves) {
+      const f = found.find(x => x.model === m && x.wave === w);
+      html += f ? `<td><input type="checkbox" id="pick-${f.file.name}" checked title="${f.file.name}, ${gb(f)}"></td>`
+                : `<td class="muted" title="no file">–</td>`;
+    }
+    html += "</tr>";
+  }
+  $("pick-table").innerHTML = html + "</tbody>";
+  $("picker").hidden = false;
+  openSelected(t0);
+}
+
+// the heading boxes tick or untick their whole column or row; they show whether all are ticked
+function syncHeadings() {
+  for (const b of $("pick-table").querySelectorAll("input[data-wave], input[data-model]")) {
+    const fs = found.filter(f => b.dataset.wave ? f.wave === +b.dataset.wave : f.model === b.dataset.model);
+    const on = fs.filter(f => $("pick-" + f.file.name).checked).length;
+    b.checked = on === fs.length;
+    b.indeterminate = on > 0 && on < fs.length;
+  }
+  $("show").disabled = key(ticked()) === shown || !ticked().length;
+}
+$("pick-table").addEventListener("change", e => {
+  const b = e.target;
+  if (b.dataset.wave || b.dataset.model)
+    for (const f of found)
+      if (b.dataset.wave ? f.wave === +b.dataset.wave : f.model === b.dataset.model) $("pick-" + f.file.name).checked = b.checked;
+  syncHeadings();
+});
+$("show").onclick = () => openSelected(performance.now());
+
+async function openSelected(t0) {
+  const sel = ticked();
+  const waves = [...new Set(sel.map(f => f.wave))].sort((a, b) => a - b);
+  const label = `${source}, wave${waves.length > 1 ? "s" : ""} ${waves.join(", ")}`;
+  if (await openFiles(sel.map(f => f.file), label, t0)) shown = key(sel);
+  syncHeadings();
+}
+
+const secs = t => ((performance.now() - t) / 1000).toFixed(1) + " s";
+
+// returns true if the files were opened
+async function openFiles(list, folder, t0) {
+  const t1 = performance.now();
+  if (!list.length) {
+    $("datamsg").innerHTML = `<span class="err">no files ticked</span>` + (cat ? ` (still showing ${cat.data})` : "");
+    return false;
   }
   $("datamsg").textContent = `found ${list.length} file(s) in ${secs(t0)}; opening…`;
   let c;
   try { c = await call("scan", {files: list, folder}); }
   catch (e) {
-    $("datamsg").innerHTML = `<span class="err">${e}</span>` + (cat ? ` (still using ${cat.data})` : "");
-    return;
+    $("datamsg").innerHTML = `<span class="err">${e}</span>` + (cat ? ` (still showing ${cat.data})` : "");
+    return false;
   }
   const n = c.models.reduce((s, m) => s + m.files.length, 0);
   $("datamsg").textContent = `${c.data}: ${c.models.length} model(s), ${n} file(s) ` +
@@ -494,11 +580,12 @@ async function openFiles(list, folder, t0) {
   useCatalog(c);
   if (first) { map.fitBounds([[cat.lat[0], cat.lon[0]], [cat.lat[1], cat.lon[1]]]); drawSelection(); }
   update();
+  return true;
 }
 
 map.fitBounds([[49, -11], [61, 2]]);      // the British Isles box, until a folder is chosen
 drawSelection();
-$("msg").textContent = "Choose the data folder (left) to start.";
+$("msg").textContent = "Choose the data (left) to start.";
 </script>
 </body>
 </html>

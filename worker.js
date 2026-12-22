@@ -52,6 +52,10 @@ async function scan({files: list, folder}) {
   try { FS.unmount("/work"); } catch (e) {}
   try { FS.mkdir("/work"); } catch (e) {}
   FS.mount(FS.filesystems.WORKERFS, {files: Object.values(found).flat().map(x => x.file)}, "/work");
+  for (const [m, fs] of Object.entries(found)) {        // the same file found twice (e.g. dropped twice)
+    const waves = fs.map(x => x.wave);
+    if (new Set(waves).size < waves.length) throw new Error(`${m}: the same wave was selected twice`);
+  }
   for (const m of Object.keys(MODELS).filter(m => m in found))
     FILES[m] = found[m].sort((a, b) => a.wave - b.wave)
                        .map(x => ({name: x.file.name, h5: new h5wasm.File(`/work/${x.file.name}`, "r")}));
@@ -182,7 +186,10 @@ function series(q) {
       }
       mean[i] = n ? s / n : null;
     }
-    out.models.push({id: m, name: MODELS[m], inits, members, mean});
+    // files of several waves are read one after the other: put the initial times in time order
+    const order = inits.map((_, i) => i).sort((a, b) => inits[a] < inits[b] ? -1 : inits[a] > inits[b] ? 1 : 0);
+    out.models.push({id: m, name: MODELS[m], inits: order.map(i => inits[i]),
+                     members: members.map(c => order.map(i => c[i])), mean: order.map(i => mean[i])});
   }
   return out;
 }
