@@ -1,7 +1,8 @@
 # British Isles explorer
 
 Web page for exploring the AIMBA British Isles ensemble forecast files (one NetCDF file per model
-and wave, `<model>_wave<NN>_british_isles.nc`). The files are read directly from a folder on your
+and wave, `<model>_wave<NN>_british_isles.nc`). The files of waves 1 and 2 are on Zenodo:
+<https://doi.org/10.5281/zenodo.25497621>. The files are read directly from a folder on your
 own computer, in the browser, using [h5wasm](https://github.com/usnistgov/h5wasm) (HDF5 compiled
 to WebAssembly). Nothing is uploaded: the page reads only the parts of each file it needs.
 
